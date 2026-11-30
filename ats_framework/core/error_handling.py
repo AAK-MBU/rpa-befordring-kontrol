@@ -160,8 +160,12 @@ def send_error_email(
         with smtplib.SMTP(smtp_server, smtp_port) as smtp:
             smtp.starttls()
             smtp.send_message(msg)
-    except Exception as error:
+    except Exception as smtp_fejl:
+        # Named smtp_fejl rather than error: the argument this function was
+        # called WITH is already called error, and shadowing it here loses the
+        # one thing the mail was about if anybody later reads it after this
+        # point.
         raise RuntimeError(
             f"SMTP {smtp_server}:{smtp_port} -> {error_email}: "
-            f"{type(error).__name__}: {error}"
-        ) from error
+            f"{type(smtp_fejl).__name__}: {smtp_fejl}"
+        ) from smtp_fejl
