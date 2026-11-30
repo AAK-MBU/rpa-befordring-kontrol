@@ -6,7 +6,13 @@ import requests
 from mbu_rpa_core.exceptions import BusinessError, ProcessError
 
 from ats_framework.helpers import config
-from ats_framework.processes import befordring_api, cpr_extraction, go_lookup
+from ats_framework.processes import (
+    befordring_api,
+    cpr_extraction,
+    go_lookup,
+    journalizing,
+    sharepoint_journalisering,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +82,10 @@ def process_item(item_data: dict, item_reference: str):
 
     if type_code == config.TYPE_ESDH_KEY:
         _set_esdh_key(item_data)
+        return
+
+    if type_code == config.TYPE_JOURNALISER:
+        _journaliser_i_sharepoint(item_data)
         return
 
     raise BusinessError(f"Ukendt kontroltype '{type_code}' på {item_reference}")
@@ -239,3 +249,66 @@ def _set_esdh_key(item_data: dict):
         return
 
     logger.info("Satte esdh_noegle %s og link på bevilling %s", case_id, bevilling_id)
+
+
+def _journaliser_i_sharepoint(item_data: dict):
+    """Læg ansøgningens bilag i barnets SharePoint-mappe og markér den klaret.
+
+    MIDLERTIDIG. Fjernes i januar sammen med resten af SharePoint-perioden —
+    se helpers/config.py.
+
+    Raises:
+        ProcessError:
+            Ved alt, hvad der gik galt. Som i opret-grenen hæves også det, der
+            ellers ville være en BusinessError: en ansøgning, hvis bilag ikke
+            blev arkiveret nogen steder, er ikke noget, der må stå stille i en
+            kø, ingen kigger i. ProcessError er dét, main.py fejler og sender
+            mail om.
+
+    Notes:
+        Statussen sættes KUN, når bilagene rent faktisk ligger i mappen.
+        Rækkefølgen er hele pointen: gik uploaden galt, forbliver formularen
+        'New', og næste kørsel samler den op igen. Blev den sat først, ville
+        et mislykket forsøg se ud som om ansøgningen var journaliseret — og
+        ingen ville finde den igen, hverken her eller i januar.
+
+        Nul bilag er et gyldigt resultat. En ansøgning uden vedhæftninger har
+        ingenting at arkivere, og statussen sættes alligevel, så den ikke
+        bliver samlet op hver eneste kørsel resten af perioden.
+    """
+
+    form_id = item_data["form_id"]
+    form_type = item_data["form_type"]
+    form_data = item_data["form_data"]
+
+    try:
+        cpr = cpr_extraction.find_cpr(form_type, form_data)
+
+        if not cpr:
+            raise ValueError("ingen CPR kunne findes i formularen")
+
+        antal = sharepoint_journalisering.journaliser_submission(
+            cpr=cpr,
+            form_data=form_data,
+        )
+
+        journalizing.set_status(
+            form_id=form_id,
+            form_type=form_type,
+            status=config.JOURNALISER_STATUS,
+        )
+
+    except Exception as error:
+        # CPR står med vilje ikke i beskeden: den ender i en ukrypteret
+        # fejlmail. Formularens id er nok til at finde sagen frem.
+        raise ProcessError(
+            f"Bilagene til formular {form_id} ({form_type}) blev ikke lagt i "
+            f"SharePoint: {error}"
+        ) from error
+
+    logger.info(
+        "Journaliserede %d bilag fra formular %s i SharePoint og satte status %s",
+        antal,
+        form_id,
+        config.JOURNALISER_STATUS,
+    )

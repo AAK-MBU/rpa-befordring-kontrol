@@ -31,6 +31,7 @@ op med sit eget præfiks i referencen, og `process_item` fordeler på typen:
 | --- | --- | --- |
 | `opret` | `opret:<form_id>` | Indsendelser til de tre kørselsformularer, der mangler en bevilling. Kalder `POST /os2forms/create_bevilling/{cpr}`. |
 | `esdh` | `esdh:<bevilling_id>` | Bevillinger uden `esdh_noegle`. Finder barnets befordringssag i GO og skriver både sags-id og link tilbage. |
+| `journal` | `journal:<form_id>` | **Midlertidig.** Indsendelser ingen har arkiveret endnu. Lægger bilagene i barnets SharePoint-mappe og sætter status til `Successful`. |
 
 To faser, som alle ATS-processer: `--queue` finder arbejdet, `--process` udfører det.
 
@@ -59,6 +60,58 @@ adgang til.
 Kan linket ikke udledes, skrives nøglen alligevel. Nattekørslens trin 8 er
 stadig bagstopper og prøver linket igen — et manglende link er kosmetisk, en
 manglende nøgle betyder, at bevillingen slet ikke har en sag.
+
+### `journal`-kontrollen — midlertidig, fjernes i januar
+
+GetOrganized udskiftes med SBSYS. Mens det står på, er GO lukket, og de tre
+befordringsformularer er taget ud af `go_journaliserings` `HANDLE_FORMS` — så
+ingen anden journaliserer dem. I perioden lægger denne kontrol bilagene i
+barnets egen mappe på Befordrings teamsite i stedet:
+
+```
+Delte dokumenter/Periode fra GO til SBSYS/<cpr>/
+```
+
+Samme mapper som `rpa-afgoerelsesbreve` lægger afgørelsesbrevene i. CPR skrives
+som ti cifre uden bindestreg begge steder — ellers ender breve og bilag for det
+samme barn i hver sin mappe.
+
+Kontrollen læser status, hvor `opret`-kontrollen med vilje ikke gør. De spørger
+om forskellige ting: `opret` spørger *findes der en ansøgning*, som er sandt
+uanset hvad journaliseringstjenesten mener; `journal` spørger *har nogen
+arkiveret den*, og det ER tjenestens status.
+
+Men den læser den samme vej rundt: ved at **ekskludere** `Successful` og
+`Manual` frem for at kræve `New`. Et krav om `New` fejler den farlige vej —
+omdøber tjenesten sin startstatus, eller står den som NULL, ser vi nul rækker
+og holder lydløst op med at journalisere, og intet nedenfor opdager det.
+`Failed` er med vilje ikke ekskluderet: det er ansøgninger, `go_journalisering`
+aldrig fik arkiveret.
+
+`InProgress` er den ene status, der kan betyde *nogen arbejder på den lige nu*.
+Den venter derfor 30 minutter, før den samles op — ellers ville en indsendelse,
+der var undervejs præcis da formularerne blev taget ud af `HANDLE_FORMS`, ende
+både i GO og i SharePoint. Er rækken ældre end det, har ingen rørt den: en
+tjeneste, der er død midt i en journalisering, efterlader netop sådan en, og
+den ville ellers aldrig blive arkiveret nogen steder. Fristen rammer kun
+`InProgress` — en ny indsendelse behandles med det samme.
+
+Ingen datogrænse. En optælling 30. november 2026 gav 596 `Successful` og 93
+`Manual` — og ingen `New`, `Failed` eller NULL overhovedet. Der er altså intet
+efterslæb at afgrænse imod.
+
+Status sættes først, når bilagene rent faktisk ligger i mappen. Rækkefølgen er
+pointen: gik uploaden galt, forbliver formularen `New` og samles op igen næste
+kørsel. `Successful` er valgt, fordi `go_journalisering` kun samler rækker op
+med status `New` — uden den ville januar begynde med en måneds efterslæb, som
+tjenesten ville forsøge at journalisere i et GO, der ikke findes mere.
+
+**Når perioden er slut:** sæt `JOURNALISER_TIL_SHAREPOINT = False` i
+`helpers/config.py` — så holder kontrollen op med at lægge emner i kø, uden at
+koden fjernes. Derefter kan hele kontrollen slettes: konstanterne,
+`TYPE_JOURNALISER`, `processes/sharepoint_journalisering.py`,
+`journalizing.get_new_submissions` og `set_status`, og grenene i
+`queue_handler` og `process_item`. Resten af processen er urørt.
 
 ### Gentagelse
 
@@ -151,6 +204,8 @@ Se `.env.example`. Ud over ATS' egne:
 | (GO-legitimation) | Hentes via `RPAConnection` — konstanten `go_api_endpoint` og credential'et `go_api`. Ikke en miljøvariabel. |
 | `BEFORDRING_API_ENDPOINT` | Befordringssystemets API, inkl. `/api`. |
 | `BEFORDRING_API_KEY` | Sendes som `X-API-Key`. |
+| `TENANT`, `CLIENT_ID`, `APPREG_THUMBPRINT`, `GRAPH_CERT_PEM` | SharePoint-adgang. Kun til `journal`-kontrollen. |
+| (OS2Forms-nøgle) | Hentes via `RPAConnection` — credential'et `os2_api`. Ikke en miljøvariabel. |
 
 ### `TIDLIGSTE_FORMULAR_DATO`
 
