@@ -5,11 +5,26 @@ De tre befordringsformularer er taget ud af go_journaliserings HANDLE_FORMS,
 så ingen anden journaliserer dem; i perioden lægges bilagene i stedet i
 barnets egen mappe på Befordrings teamsite:
 
-    Delte dokumenter/Periode fra GO til SBSYS/<cpr>/
+    Delte dokumenter/Periode fra GO til SBSYS/<navn> <cpr>/
 
-Én mappe pr. barn, bilagene direkte i den. Samme mapper som
-rpa-afgoerelsesbreve lægger afgørelsesbrevene i — derfor skal CPR staves ens
-begge steder: ti cifre, ingen bindestreg.
+Én mappe pr. barn, bilagene direkte i den.
+
+MAPPENAVNET ER EN AFTALE MELLEM TRE STEDER, og den eneste grund til at de
+rammer den samme mappe:
+
+    rpa-befordring-kontrol           dette modul
+    rpa-afgoerelsesbreve             afgørelsesbrevene
+    befordringssystemet (frontend)   linket sagsbehandleren klikker på
+
+Alle tre bygger strengen "<adresseringsnavn> <ddmmåå-xxxx>" ud fra DE SAMME
+to felter: Elev.adresseringsnavn og barnets CPR. Derfor hentes navnet fra
+Befordringssystemets stamdata og ikke fra selve ansøgningen — borgeren
+skriver sin egen stavemåde i formularen, og en mappe navngivet efter DEN
+ville være en mappe, sagsbehandlerens link aldrig rammer.
+
+Navnet frem for bare CPR, fordi Befordring selv opretter mapper i hånden og
+har brug for at kunne se, hvis mappe er hvis. CPR'et står stadig i navnet, så
+en mappe altid kan føres entydigt tilbage til ét barn.
 
 Hele modulet fjernes igen i januar. Se ats_framework/helpers/config.py.
 
@@ -34,6 +49,7 @@ from mbu_dev_shared_components.os2forms.documents import download_file_bytes
 from mbu_msoffice_integration.sharepoint_class import Sharepoint
 
 from ats_framework.helpers import config
+from ats_framework.processes import befordring_api
 
 logger = logging.getLogger(__name__)
 
@@ -105,26 +121,37 @@ def find_bilag(form_data) -> dict[str, str]:
     return bilag
 
 
-def mappe_for_cpr(cpr: str) -> str:
+def mappe_for_barn(navn: str, cpr: str) -> str:
     """Stien til barnets mappe, relativt til dokumentbiblioteket.
 
-    Ti cifre uden bindestreg — samme form som cpr_elev i Befordringssystemet
-    og som rpa-afgoerelsesbreve bruger. Bilag og breve for det samme barn
-    ender kun i den SAMME mappe, hvis navnet staves ens begge steder.
+    Formen er "<adresseringsnavn> <ddmmåå-xxxx>" — se modulets docstring for
+    hvorfor tre steder skal bygge den ens.
+
+    Mellemrum i navnet slås sammen til ét, og tegn SharePoint ikke tillader
+    erstattes med en bindestreg. Begge dele gøres NØJAGTIGT det samme sted i
+    de to andre kodebaser.
 
     Raises:
-        ValueError: Hvis der ikke er ti cifre at lave en mappe af.
+        ValueError: Hvis CPR ikke har ti cifre, eller navnet er tomt.
     """
 
     cifre = re.sub(r"\D", "", str(cpr or ""))
 
     if len(cifre) != _CPR_CIFRE:
         raise ValueError(
-            f"Kan ikke danne en SharePoint-mappe af CPR med {len(cifre)} "
-            f"cifre, forventede {_CPR_CIFRE}."
+            f"Kan ikke danne en SharePoint-mappe: fandt {len(cifre)} cifre i "
+            f"CPR, forventede {_CPR_CIFRE}."
         )
 
-    return f"{config.PERIODE_FOLDER}/{cifre}"
+    rent_navn = _ULOVLIGE_TEGN.sub("-", " ".join(str(navn or "").split()))
+
+    if not rent_navn:
+        raise ValueError(
+            "Kan ikke danne en SharePoint-mappe: barnet har intet "
+            "adresseringsnavn i Befordringssystemet."
+        )
+
+    return f"{config.PERIODE_FOLDER}/{rent_navn} {cifre[:6]}-{cifre[6:]}"
 
 
 def _os2_api_key() -> str:
@@ -145,6 +172,7 @@ def journaliser_submission(cpr: str, form_data) -> int:
     Args:
         cpr:
             Barnets CPR. Med eller uden bindestreg — cifrene plukkes ud.
+            Bruges både til at slå navnet op og til mappenavnet.
 
         form_data:
             Det parsede formularskema.
@@ -165,7 +193,10 @@ def journaliser_submission(cpr: str, form_data) -> int:
         logger.info("Ansøgningen har ingen bilag - intet at lægge i SharePoint.")
         return 0
 
-    mappe = mappe_for_cpr(cpr)
+    # Navnet hentes HER og ikke fra ansøgningen - se modulets docstring.
+    navn = befordring_api.get_adresseringsnavn(cpr)
+
+    mappe = mappe_for_barn(navn, cpr)
 
     sharepoint = Sharepoint(**config.SHAREPOINT_KWARGS)
 

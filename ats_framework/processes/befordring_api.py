@@ -267,3 +267,61 @@ def set_esdh_key(
         return response.json()
     except ValueError:
         return {"raw": response.text}
+
+
+def get_adresseringsnavn(cpr: str) -> str | None:
+    """The child's name as Befordringssystemet knows it, or None.
+
+    MIDLERTIDIG. Fjernes i januar sammen med SharePoint-perioden — se
+    helpers/config.py.
+
+    Used for nothing but the SharePoint folder name, and that is the whole
+    reason it is read HERE rather than taken from the submission. The citizen
+    types their own spelling into the form; the frontend builds its link from
+    Elev.adresseringsnavn. The two agree only if we use the same field they
+    do, and a folder named after the citizen's spelling would be a folder the
+    caseworker's link never reaches.
+
+    Args:
+        cpr:
+            The child's CPR.
+
+    Returns:
+        The name, or None where stamdata has none to give. The caller decides
+        what that means — here it means the submission cannot be filed, and
+        saying so is better than inventing a folder name.
+
+    Raises:
+        requests.HTTPError:
+            If Befordringssystemet answers with an error status.
+    """
+
+    endpoint, api_key = _api()
+
+    response = requests.get(
+        f"{endpoint}/citizen/stamdata/{cpr}",
+        headers={"X-API-Key": api_key},
+        timeout=config.API_TIMEOUT,
+    )
+
+    if not response.ok:
+        raise requests.HTTPError(
+            f"{response.status_code} fra stamdata: {response.text}",
+            response=response,
+        )
+
+    stamdata = response.json()
+
+    # The endpoint answers with the row itself, or a list holding it,
+    # depending on how the service wraps it. Both shapes are accepted rather
+    # than assumed, since a wrong guess here is a folder with the word "None"
+    # in its name.
+    if isinstance(stamdata, list):
+        stamdata = stamdata[0] if stamdata else {}
+
+    if not isinstance(stamdata, dict):
+        return None
+
+    navn = str(stamdata.get("adresseringsnavn") or "").strip()
+
+    return navn or None
